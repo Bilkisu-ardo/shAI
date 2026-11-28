@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shahid: Quran Ikhtibar AI</title>
+<link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0e2a2d;--panel:#153b3f;--ink:#e8f1ee;--muted:#9db7b2;--gold:#d8b25a;--ok:#6fcf97;--bad:#f2786b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:1.7rem;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 22px}
+section{background:var(--panel);border-radius:12px;padding:18px;margin-bottom:16px}
+label{display:block;margin-bottom:12px;color:var(--muted);font-size:.9rem}
+select,textarea{display:block;width:100%;margin-top:4px;padding:10px;border-radius:8px;border:1px solid #2c5a5f;background:#0e2a2d;color:var(--ink);font-size:1rem}
+textarea{font-family:'Amiri Quran',serif;font-size:1.3rem;min-height:80px}
+button{padding:10px 16px;border-radius:8px;border:0;background:var(--gold);color:#1b1704;font-weight:600;font-size:1rem;cursor:pointer;margin:4px 6px 4px 0}
+button.alt{background:transparent;color:var(--ink);border:1px solid #3d6d72}
+button:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+#status{font-size:1.05rem;margin-bottom:10px}
+.ar{font-family:'Amiri Quran','Amiri',serif;direction:rtl;font-size:2rem;line-height:2.3;margin:6px 0}
+#live{color:var(--muted);min-height:1.5em}
+.w{margin-left:.35em;padding:0 2px}
+.w.close{border-bottom:2px dotted var(--gold)}
+.w.wrong{color:var(--bad);border-bottom:2px solid var(--bad)}
+.w.missing{color:var(--bad);opacity:.7;outline:1px dashed var(--bad);border-radius:4px}
+.score{font-size:1.4rem;font-weight:700}
+ul{padding-left:20px;color:var(--muted)}
+.legend{font-size:.85rem;color:var(--muted)}
+details{margin-top:10px;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+<h1>Shahid: Quran Ikhtibar AI</h1>
+<p class="sub">For Ahlul Quran. A reciter reads one verse; you continue from the next one.</p>
+
+<section>
+  <label>Surah <select id="surah"><option>Loading…</option></select></label>
+  <label>Reciter
+    <select id="reciter">
+ 
+      <option value="Salaah_AbdulRahman_Bukhatir_128kbps">Salah Bukhatir</option>
+      <option value="Saood_ash-Shuraym_128kbps">Saud Ash-Shuraim</option>
+      <option value="Abdurrahmaan_As-Sudais_192kbps">Abdurrahman As-Sudais</option>
+      <option value="MaherAlMuaiqly128kbps">Maher Al-Muaiqly</option>
+      <!-- Badr Al-Turki: I could not find him on EveryAyah. If you find his folder name, remove the arrows around the line below and paste the name:
+      <option value="FOLDER_NAME_HERE">Badr Al-Turki</option>
+      -->
+    </select>
+  </label>
+  <label>Verses to continue
+    <select id="count"><option>1</option><option>2</option><option>3</option></select>
+  </label>
+  <button id="start">Play a random verse</button>
+</section>
+
+<section id="stage" hidden>
+  <div id="status" aria-live="polite"></div>
+  <div class="ar" id="hintbox"></div>
+  <div id="live" class="ar" style="font-size:1.4rem;line-height:1.8"></div>
+  <button id="done" class="alt">Done reciting</button>
+  <button id="replay" class="alt">Replay verse</button>
+  <button id="hint" class="alt">Show first word</button>
+  <details>
+    <summary>No microphone? Type your recitation instead</summary>
+    <textarea id="typed" dir="rtl" placeholder="اكتب التلاوة هنا"></textarea>
+    <button id="check">Check text</button>
+  </details>
+</section>
+
+<section id="result" hidden>
+  <div class="score" id="score"></div>
+  <p id="prompt" class="legend"></p>
+  <div class="ar" id="answer"></div>
+  <p class="legend">Dotted underline: close, probably a recognition difference. Red underline: wrong word. Dashed box: missing word.</p>
+  <ul id="mistakes"></ul>
+  <button id="next">Another verse</button>
+</section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const API = 'https://api.quran.com/api/v4';
+let verses = [], curSurah = 0, idx = 0, k = 1, audio, rec, transcript = '', hints = 0, phase = 'idle';
+
+const strip = s => s
+  .replace(/[\u0640\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]/g, '')
+  .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+  .replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
+  .replace(/[^\u0621-\u064A\s]/g, ' ').trim();
+const words = t => t.split(/\s+/).map(d => ({ d, n: strip(d) })).filter(w => w.n);
+const pad = (n, l) => String(n).padStart(l, '0');
+const status = t => { $('#status').textContent = t; };
+
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+const isClose = (a, b) => Math.min(a.length, b.length) >= 4 && lev(a, b) <= 1;
+
+// Align expected words to heard words. Extra heard words at the start (a repeated
+// prompt verse) or at the end are free; everything else is scored.
+function align(exp, got) {
+  const m = exp.length, n = got.length;
+  const cost = (e, g) => e.n === g.n ? 0 : isClose(e.n, g.n) ? 0.25 : 1;
+  const dp = Array.from({ length: m + 1 }, (_, i) => Array(n + 1).fill(0).map((_, j) => i === 0 ? 0 : (j === 0 ? i : 0)));
+  for (let i = 1; i <= m; i++)
+    for (let j = 1; j <= n; j++)
+      dp[i][j] = Math.min(dp[i-1][j-1] + cost(exp[i-1], got[j-1]), dp[i-1][j] + 1, dp[i][j-1] + 1);
+  let j = 0;
+  for (let q = 1; q <= n; q++) if (dp[m][q] < dp[m][j]) j = q;
+  const res = Array(m);
+  let i = m;
+  while (i > 0) {
+    if (j > 0 && dp[i][j] === dp[i-1][j-1] + cost(exp[i-1], got[j-1])) {
+      const c = cost(exp[i-1], got[j-1]);
+      res[i-1] = c === 0 ? { s: 'ok' } : c < 1 ? { s: 'close', h: got[j-1].d } : { s: 'wrong', h: got[j-1].d };
+      i--; j--;
+    } else if (dp[i][j] === dp[i-1][j] + 1 || j === 0) {
+      res[i-1] = { s: 'missing' }; i--;
+    } else j--;
+  }
+  return res;
+}
+
+function evaluate(text) {
+  phase = 'done';
+  const exp = words(verses.slice(idx + 1, idx + 1 + k).map(v => v.text).join(' '));
+  const got = words(text);
+  const res = align(exp, got);
+  const good = res.filter(r => r.s !== 'wrong' && r.s !== 'missing').length;
+  const pct = Math.round(100 * good / exp.length);
+  $('#score').textContent = `${pct}% (${good} of ${exp.length} words)` + (hints ? ` · ${hints} hint${hints > 1 ? 's' : ''} used` : '');
+  $('#prompt').textContent = `The reciter read verse ${idx + 1} of ${$('#surah').selectedOptions[0].text.split(' (')[0]}. You continued with verse${k > 1 ? 's' : ''} ${idx + 2}${k > 1 ? '–' + (idx + 1 + k) : ''}.`;
+  $('#answer').innerHTML = exp.map((w, i) => `<span class="w ${res[i].s}" title="${res[i].h ? 'You said: ' + res[i].h : ''}">${w.d}</span>`).join('');
+  const bad = res.map((r, i) => ({ r, w: exp[i] })).filter(x => x.r.s === 'wrong' || x.r.s === 'missing');
+  $('#mistakes').innerHTML = bad.length
+    ? bad.map(x => `<li><span class="ar" style="font-size:1.3rem">${x.w.d}</span> — ${x.r.s === 'missing' ? 'missing' : 'you said ' + x.r.h}</li>`).join('')
+    : '<li>No word-level mistakes found.</li>';
+  $('#stage').hidden = true; $('#result').hidden = false;
+}
+
+function listen() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { status('Speech recognition is not available in this browser. Use Chrome, or type your recitation below.'); return; }
+  transcript = ''; $('#live').textContent = '';
+  rec = new SR(); rec.lang = 'ar-SA'; rec.continuous = true; rec.interimResults = true;
+  rec.onresult = e => { transcript = Array.from(e.results).map(r => r[0].transcript).join(' '); $('#live').textContent = transcript; };
+  rec.onerror = e => { phase = 'idle'; status('Microphone error: ' + e.error + '. Allow the microphone in your browser, or type your recitation below.'); };
+  rec.onend = () => { if (phase !== 'listening') return; if (!transcript.trim()) { phase = 'idle'; status('No speech was heard. Tap “Replay verse” and try again.'); } else evaluate(transcript); };
+  phase = 'listening'; rec.start();
+  status('Your turn. Continue the recitation, then tap “Done reciting”.');
+}
+
+function play() {
+  if (rec && phase === 'listening') { phase = 'idle'; rec.abort(); }
+  const url = `https://everyayah.com/data/${$('#reciter').value}/${pad(curSurah, 3)}${pad(idx + 1, 3)}.mp3`;
+  audio = new Audio(url);
+  audio.onended = listen;
+  audio.onerror = () => status('Could not load the audio. Check your connection or try another reciter.');
+  phase = 'playing'; status('Listen to the verse…');
+  audio.play().catch(() => status('Tap “Replay verse” to start the audio.'));
+}
+
+async function start() {
+  if (audio) audio.pause();
+  const s = +$('#surah').value; k = +$('#count').value; hints = 0;
+  $('#hintbox').textContent = ''; $('#typed').value = '';
+  $('#result').hidden = true; $('#stage').hidden = false;
+  if (s !== curSurah) {
+    status('Loading verses…');
+    try {
+      const j = await (await fetch(`${API}/quran/verses/uthmani?chapter_number=${s}`)).json();
+      verses = j.verses.map(v => ({ text: v.text_uthmani })); curSurah = s;
+    } catch (e) { status('Could not load the Quran text. Check your connection.'); return; }
+  }
+  if (verses.length <= k) { status('This surah is too short for that many verses. Choose fewer, or another surah.'); return; }
+  idx = Math.floor(Math.random() * (verses.length - k));
+  play();
+}
+
+$('#start').onclick = start;
+$('#next').onclick = start;
+$('#replay').onclick = play;
+$('#done').onclick = () => { if (phase === 'listening') rec.stop(); else if (transcript) evaluate(transcript); };
+$('#check').onclick = () => { if (audio) audio.pause(); if (rec) { phase = 'idle'; rec.abort(); } evaluate($('#typed').value); };
+$('#hint').onclick = () => {
+  hints++;
+  $('#hintbox').textContent = words(verses[idx + 1].text)[0].d + ' …';
+};
+
+fetch(`${API}/chapters?language=en`).then(r => r.json()).then(j => {
+  $('#surah').innerHTML = j.chapters.map(c => `<option value="${c.id}">${c.id}. ${c.name_simple} (${c.verses_count})</option>`).join('');
+}).catch(() => { $('#surah').innerHTML = '<option>Could not load surahs. Check your connection.</option>'; });
+</script>
+</body>
+</html>
